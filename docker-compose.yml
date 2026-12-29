@@ -1,0 +1,30 @@
+services:
+  wafproxy:
+    build: .
+    restart: unless-stopped
+    environment:
+      EVENT_LOG: /var/log/wafproxy/events.log
+      # Rotation (defaults shown):
+      # EVENT_LOG_MAX_BYTES: "104857600"   # 100 MiB; 0 = no rotation
+      # EVENT_LOG_MAX_FILES: "5"           # keep .1..N; 0 = truncate active
+      # Transport tuning (defaults shown):
+      # WAFPROXY_MAX_IDLE_CONNS: "0"
+      # WAFPROXY_MAX_IDLE_CONNS_PER_HOST: "256"
+      # WAFPROXY_MAX_CONNS_PER_HOST: "0"
+      # WAFPROXY_IDLE_CONN_TIMEOUT: "90s"
+      # WAFPROXY_RESPONSE_HEADER_TIMEOUT: "30s"
+      # WAFPROXY_DEBUG: "false"
+    volumes:
+      - ./config:/etc/wafproxy:ro
+      - ./logs:/var/log/wafproxy      # sudo chown 65532:65532 logs
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m                   # raise when adding apps
+    networks: [proxy, app]
+
+networks:
+  proxy:
+    external: true                    # Traefik -> http://wafproxy:8080
+  app:
+    external: true                    # network of your backend

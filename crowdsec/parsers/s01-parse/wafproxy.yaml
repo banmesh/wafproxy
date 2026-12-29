@@ -1,0 +1,26 @@
+name: local/wafproxy
+onsuccess: next_stage
+filter: evt.Parsed.program == 'wafproxy' && JsonExtract(evt.Parsed.message, "event") == "waf"
+statics:
+  - target: evt.StrTime
+    expression: JsonExtract(evt.Parsed.message, "ts")
+  - meta: service
+    value: http
+  - meta: log_type
+    value: http_access-log
+  - meta: source_ip
+    expression: JsonExtract(evt.Parsed.message, "ip")
+  - meta: http_status
+    expression: JsonExtract(evt.Parsed.message, "status")
+  - meta: http_path
+    expression: JsonExtract(evt.Parsed.message, "uri")
+  - meta: http_verb
+    expression: JsonExtract(evt.Parsed.message, "method")
+  - meta: target_fqdn
+    expression: JsonExtract(evt.Parsed.message, "host")
+  - meta: waf_blocked
+    expression: JsonExtract(evt.Parsed.message, "blocked")
+  - parsed: request
+    expression: JsonExtract(evt.Parsed.message, "uri")
+  - parsed: verb
+    expression: JsonExtract(evt.Parsed.message, "method")

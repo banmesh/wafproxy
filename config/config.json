@@ -1,0 +1,6 @@
+{
+  "trusted_proxies": ["172.30.0.0/24"],
+  "apps": [
+    { "host": "app.example.com", "backend": "http://app:3000", "mode": "detect", "rules": "app.conf" }
+  ]
+}

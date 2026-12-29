@@ -1,0 +1,7 @@
+{
+  "trusted_proxies": [],
+  "apps": [
+    { "host": "app.test", "backend": "http://backend:8080", "mode": "block", "rules": "" },
+    { "host": "juice-shop.test", "backend": "http://juice-shop:3000", "mode": "block", "rules": "" }
+  ]
+}

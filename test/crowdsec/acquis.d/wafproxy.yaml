@@ -1,0 +1,4 @@
+filenames:
+  - /var/log/wafproxy/events.log
+labels:
+  type: wafproxy
