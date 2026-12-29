@@ -47,7 +47,7 @@ All via env; invalid values log a warning and fall back to defaults. Defaults ta
 | Var	                              | Default | 	Purpose                                                                    |
 |----------------------------------|:-------:|----------------------------------------------------------------------------|
 | WAFPROXY_MAX_IDLE_CONNS	          |    0	    | Global idle connection cap; 0 = none                                       |
-| WAFPROXY_MAX_IDLE_CONNS_PER_HOST	 |   256   | Go default is 2 — a low value here causes new-connection storms under load |
+| WAFPROXY_MAX_IDLE_CONNS_PER_HOST	 |   256   | Default is 256 — a low value here causes new-connection storms under load |
 | WAFPROXY_MAX_CONNS_PER_HOST      |    	0    | Per-host total cap; 0 = unlimited                                          |
 | WAFPROXY_IDLE_CONN_TIMEOUT       |   	90s	   | Close idle upstream conns after this                                       |
 | WAFPROXY_RESPONSE_HEADER_TIMEOUT |   	30s	   | Abandon upstream that never sends headers                                  |
