@@ -1,0 +1,23 @@
+type: trigger
+name: local/wafproxy-crs-anomaly
+description: "wafproxy: CRS inbound anomaly score threshold exceeded"
+
+filter: |
+  evt.Meta.log_type == 'http_access-log' &&
+  evt.Meta.waf_blocked == 'true' &&
+  evt.Meta.waf_rule_ids contains ',949110,'
+
+groupby: evt.Meta.source_ip
+blackhole: 2m
+
+labels:
+  remediation: true
+  classification:
+    - attack.T1595
+    - attack.T1190
+  behavior: "http:exploit"
+  intent: anomalous
+  label: "CRS Anomaly Alert"
+  spoofable: 0
+  confidence: 2
+  service: http

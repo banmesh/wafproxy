@@ -1,0 +1,22 @@
+type: trigger
+name: local/wafproxy-crs-sqli
+description: "wafproxy: CRS SQL injection detection"
+
+filter: |
+  evt.Meta.log_type == 'http_access-log' &&
+  evt.Meta.waf_blocked == 'true' &&
+  evt.Meta.waf_rule_ids contains ',942'
+
+groupby: evt.Meta.source_ip
+blackhole: 2m
+
+labels:
+  remediation: true
+  classification:
+    - attack.T1190
+  behavior: "http:exploit"
+  intent: malicious
+  label: "CRS SQL Injection Detection"
+  spoofable: 0
+  confidence: 3
+  service: http

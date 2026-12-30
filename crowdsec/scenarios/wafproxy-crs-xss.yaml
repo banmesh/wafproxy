@@ -1,0 +1,22 @@
+type: trigger
+name: local/wafproxy-crs-xss
+description: "wafproxy: CRS cross-site scripting detection"
+
+filter: |
+  evt.Meta.log_type == 'http_access-log' &&
+  evt.Meta.waf_blocked == 'true' &&
+  evt.Meta.waf_rule_ids contains ',941'
+
+groupby: evt.Meta.source_ip
+blackhole: 2m
+
+labels:
+  remediation: true
+  classification:
+    - attack.T1190
+  behavior: "http:exploit"
+  intent: malicious
+  label: "CRS XSS Detection"
+  spoofable: 0
+  confidence: 3
+  service: http
