@@ -1,11 +1,17 @@
 type: leaky
 name: local/wafproxy-blocked
 description: "Repeated WAF blocks from one IP"
-filter: evt.Meta.service == 'http' && evt.Meta.waf_blocked == 'true'
+
+filter: |
+  evt.Meta.log_type == 'http_access-log' &&
+  evt.Meta.waf_blocked == 'true' &&
+  evt.Meta.waf_action == 'block'
+
 groupby: evt.Meta.source_ip
 capacity: 3
 leakspeed: 30s
 blackhole: 5m
+
 labels:
   service: http
   type: exploit

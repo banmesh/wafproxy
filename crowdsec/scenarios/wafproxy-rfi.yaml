@@ -1,0 +1,18 @@
+type: leaky
+name: local/wafproxy-rfi
+description: "wafproxy: repeated remote file inclusion attempts"
+
+filter: |
+  evt.Meta.log_type == 'http_access-log' &&
+  evt.Meta.waf_blocked == 'true' &&
+  evt.Meta.waf_rule_ids contains ',931'
+
+groupby: evt.Meta.source_ip
+capacity: 2
+leakspeed: 30s
+blackhole: 5m
+
+labels:
+  service: http
+  type: exploit
+  remediation: true

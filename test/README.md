@@ -80,5 +80,7 @@ Direct access on port `3000` bypasses the WAF; port `18080` exercises the proxy 
 ## Testing WAFProxy with Kali Linux
 
 Kali Linux Tools Documentation [https://github.com/aw-junaid/Kali-Linux](https://github.com/aw-junaid/Kali-Linux)
+Coraza Documentation [coraza docs](https://coraza.io/docs).
+
 
 Please note use this for testing purposes only. Do not use this for any malicious or unauthorized activities.

@@ -87,3 +87,113 @@ func TestForwarding(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestLogAllowedRule(t *testing.T) {
+	for _, tc := range []struct {
+		logAllowed bool
+		wantAction string
+	}{{true, "allow"}, {false, "detect"}} {
+		t.Run(fmt.Sprintf("log_allowed_%t", tc.logAllowed), func(t *testing.T) {
+			back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, "backend")
+			}))
+			t.Cleanup(back.Close)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "app.conf"), []byte(`SecRule REQUEST_URI "@streq /allow" "id:1234,phase:1,allow,nolog"`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "config.json")
+			cfg := fmt.Sprintf(`{"apps":[{"host":"app.test","backend":%q,"mode":"block","rules":"app.conf","log_allowed":%t}]}`, back.URL, tc.logAllowed)
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events []map[string]any
+			rt, err := New(c, func(e map[string]any) { events = append(events, e) }, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := do(rt, "GET", "/allow", "", "10.0.0.2", "").Code; got != http.StatusOK {
+				t.Fatalf("allow rule response = %d, want %d", got, http.StatusOK)
+			}
+			if len(events) != 1 || events[0]["action"] != tc.wantAction || events[0]["rule_ids"] != ",1234," {
+				t.Fatalf("events = %#v, want one %s event for rule 1234", events, tc.wantAction)
+			}
+		})
+	}
+}
+
+func TestAuditLogRuleEmitsEvent(t *testing.T) {
+	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "backend")
+	}))
+	t.Cleanup(back.Close)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "app.conf"), []byte(`SecRule REMOTE_ADDR "^10\.0\.0\.2$" "auditlog,phase:1,id:100,allow"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	cfg := fmt.Sprintf(`{"apps":[{"host":"app.test","backend":%q,"mode":"block","rules":"app.conf"}]}`, back.URL)
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []map[string]any
+	rt, err := New(c, func(e map[string]any) { events = append(events, e) }, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := do(rt, "GET", "/", "", "10.0.0.2", "").Code; got != http.StatusOK {
+		t.Fatalf("auditlog rule response = %d, want %d", got, http.StatusOK)
+	}
+	if len(events) != 1 || events[0]["action"] != "detect" || events[0]["rule_ids"] != ",100," {
+		t.Fatalf("events = %#v, want one event for auditlog rule 100", events)
+	}
+}
+
+func TestLogConfiguredExclusions(t *testing.T) {
+	for _, logExclusions := range []bool{false, true} {
+		t.Run(fmt.Sprintf("log_exclusions_%t", logExclusions), func(t *testing.T) {
+			back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, "backend")
+			}))
+			t.Cleanup(back.Close)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "app.conf"), []byte("SecRuleRemoveById 930120 911100\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "config.json")
+			cfg := fmt.Sprintf(`{"apps":[{"host":"app.test","backend":%q,"mode":"block","rules":"app.conf","log_exclusions":%t}]}`, back.URL, logExclusions)
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events []map[string]any
+			rt, err := New(c, func(e map[string]any) { events = append(events, e) }, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := do(rt, "GET", "/clean", "", "10.0.0.2", "").Code; got != http.StatusOK {
+				t.Fatalf("clean request response = %d, want %d", got, http.StatusOK)
+			}
+			if !logExclusions {
+				if len(events) != 0 {
+					t.Fatalf("events = %#v, want no event by default", events)
+				}
+				return
+			}
+			if len(events) != 1 || events[0]["action"] != "pass" || events[0]["excluded_rule_ids"] != ",930120,911100," || events[0]["rule_ids"] != ",," {
+				t.Fatalf("events = %#v, want pass event with configured exclusions but no matched rule IDs", events)
+			}
+		})
+	}
+}

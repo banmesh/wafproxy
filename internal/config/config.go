@@ -17,10 +17,12 @@ type Config struct {
 }
 
 type App struct {
-	Host    string `json:"host"`
-	Backend string `json:"backend"`
-	Mode    string `json:"mode"`
-	Rules   string `json:"rules"`
+	Host          string `json:"host"`
+	Backend       string `json:"backend"`
+	Mode          string `json:"mode"`
+	Rules         string `json:"rules"`
+	LogAllowed    bool   `json:"log_allowed"`
+	LogExclusions bool   `json:"log_exclusions"`
 }
 
 func Load(path string) (*Config, error) {

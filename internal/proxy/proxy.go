@@ -82,9 +82,11 @@ func (p *bufferPool) Put(b []byte) {
 }
 
 type app struct {
-	waf   *waf.Engine
-	mode  string
-	proxy http.Handler
+	waf           *waf.Engine
+	mode          string
+	logAllowed    bool
+	logExclusions bool
+	proxy         http.Handler
 }
 
 type Router struct {
@@ -126,7 +128,10 @@ func New(c *config.Config, emit func(map[string]any), debug bool) (*Router, erro
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", host, err)
 		}
-		rt.apps[host] = &app{waf: engine, mode: a.Mode, proxy: newProxy(u)}
+		rt.apps[host] = &app{
+			waf: engine, mode: a.Mode, logAllowed: a.LogAllowed,
+			logExclusions: a.LogExclusions, proxy: newProxy(u),
+		}
 	}
 	return rt, nil
 }
@@ -260,9 +265,14 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := a.waf.Inspect(r, c.ip)
+	var excludedRuleIDs []string
+	if a.logExclusions {
+		excludedRuleIDs = a.waf.ExcludedRuleIDs()
+	}
 	info := waf.EventInfo{
 		IP: c.ip, Host: host, Method: r.Method, Mode: a.mode,
-		RequestID: reqID, URI: r.URL,
+		RequestID: reqID, URI: r.URL, LogAllowed: a.logAllowed,
+		ExcludedRuleIDs: excludedRuleIDs,
 	}
 
 	if result.Err != nil {
@@ -293,7 +303,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(context.WithValue(r.Context(), clientKey{}, c))
 	a.proxy.ServeHTTP(sr, r)
 
-	if result.ShouldEmit() || rt.debug {
+	if result.ShouldEmit() || (a.logAllowed && result.Allowed) || len(excludedRuleIDs) > 0 || rt.debug {
 		info.Status = sr.status
 		if info.Status == 0 {
 			info.Status = http.StatusOK

@@ -20,6 +20,18 @@ statics:
     expression: JsonExtract(evt.Parsed.message, "host")
   - meta: waf_blocked
     expression: JsonExtract(evt.Parsed.message, "blocked")
+  - meta: waf_action
+    expression: JsonExtract(evt.Parsed.message, "action")
+  - meta: waf_mode
+    expression: JsonExtract(evt.Parsed.message, "mode")
+  - meta: waf_rule_ids
+    expression: JsonExtract(evt.Parsed.message, "rule_ids")
+  - meta: waf_request_id
+    expression: JsonExtract(evt.Parsed.message, "request_id")
+  - parsed: http_bytes_in
+    expression: JsonExtract(evt.Parsed.message, "bytes_in")
+  - parsed: waf_duration_ms
+    expression: JsonExtract(evt.Parsed.message, "duration_ms")
   - parsed: request
     expression: JsonExtract(evt.Parsed.message, "uri")
   - parsed: verb
