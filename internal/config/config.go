@@ -17,12 +17,15 @@ type Config struct {
 }
 
 type App struct {
-	Host          string `json:"host"`
-	Backend       string `json:"backend"`
-	Mode          string `json:"mode"`
-	Rules         string `json:"rules"`
-	LogAllowed    bool   `json:"log_allowed"`
-	LogExclusions bool   `json:"log_exclusions"`
+	Host          string   `json:"host"`         // "*" matches any unlisted host
+	ForwardAuth   bool     `json:"forward_auth"` // check listener only, no backend
+	Backend       string   `json:"backend"`
+	Mode          string   `json:"mode"`
+	Rules         string   `json:"rules"`
+	CheckRules    string   `json:"check_rules"`
+	Plugins       []string `json:"plugins"`
+	LogAllowed    bool     `json:"log_allowed"`
+	LogExclusions bool     `json:"log_exclusions"`
 }
 
 func Load(path string) (*Config, error) {
@@ -44,7 +47,7 @@ func Load(path string) (*Config, error) {
 		a := &c.Apps[i]
 		host := strings.ToLower(a.Host)
 		u, err := url.Parse(a.Backend)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		if !a.ForwardAuth && (err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https")) {
 			return nil, fmt.Errorf("%s: bad backend %q", host, a.Backend)
 		}
 		if host == "" || seen[host] {
@@ -55,8 +58,17 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("%s: mode must be detect or block", host)
 		}
 		a.Host = host
-		if a.Rules != "" {
+		if a.Rules != "" && !filepath.IsAbs(a.Rules) {
 			a.Rules = filepath.Join(filepath.Dir(path), a.Rules)
+		}
+		if a.CheckRules != "" && !filepath.IsAbs(a.CheckRules) {
+			a.CheckRules = filepath.Join(filepath.Dir(path), a.CheckRules)
+		}
+		base := filepath.Dir(path)
+		for i, p := range a.Plugins {
+			if !filepath.IsAbs(p) {
+				a.Plugins[i] = filepath.Join(base, p)
+			}
 		}
 	}
 	return &c, nil

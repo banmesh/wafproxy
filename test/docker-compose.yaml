@@ -1,6 +1,7 @@
 services:
   wafproxy:
-    build: ..
+    #build: ..
+    image: mp0185/wafproxy
     ports:
       - "18080:8080"            # host-mapped so you can curl from the host
     environment:
@@ -8,20 +9,43 @@ services:
       EVENT_LOG_MAX_BYTES: "1048576"    # 1 MiB for testing
       EVENT_LOG_MAX_FILES: "2"
       WAFPROXY_DEBUG: "false"
+      WAFPROXY_CHECK_ADDR: ":8082"
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz || exit 1" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     volumes:
       - ./config:/etc/wafproxy:ro
-      - ./logs:/var/log/wafproxy
+      - ./plugins:/plugins:ro
+      - ./logs:/var/log/wafproxy      # sudo chown 65532:65532 logs
     networks: [test]
+    #networks: [test, proxy]
     depends_on: [backend]
 
-  backend:
-    image: hashicorp/http-echo:latest
-    command: ["-listen=:8080", "-text=hello-from-backend"]
+  debug:
+    image: mp0185/wafproxy-backend
+    container_name: debug
+    command: ["-debug", "-text=hello-from-forwardauth", "-addr=:9001"]
+    read_only: true
+    cap_drop: [ALL]
     ports:
-      - "8080:8080" # direct access for comparison, remove afterwards
+      - "127.0.0.1:9001:9001" # direct access for comparison, remove afterwards
+    restart: unless-stopped
+    #networks: [test, proxy] #
+
+  backend:
+    image: mp0185/wafproxy-backend
+    container_name: backend
+    command: ["-listen=:8282", "-text=hello-from-backend"]
+    ports:
+      - 8282:8282
+    restart: unless-stopped
     networks: [test]
 
   juice-shop:
+    container_name: juice-shop
     image: bkimminich/juice-shop:latest
     networks: [ test ]
     ports:
@@ -29,6 +53,7 @@ services:
     restart: unless-stopped
 
   crowdsec:
+    container_name: crowdsec
     image: crowdsecurity/crowdsec:latest
     environment:
       GID: "${GID-1000}"
@@ -47,7 +72,7 @@ services:
     depends_on: [wafproxy]
 
 #  crowdsec-ssh:
-#    image: ${IMAGE_NAME}:${IMAGE_TAG}
+#    image: ${IMAGE_NAME}:${IMAGE_TAG}  #  mp0185/crowdsec-ssh
 #    container_name: ${CONTAINER_NAME}
 #    hostname: ${HOSTNAME}
 #    environment:
@@ -82,3 +107,7 @@ volumes:
 
 networks:
   test:
+    name: test
+  # proxy:   # traefik proxy network
+  #  name: proxy
+  #  external: true

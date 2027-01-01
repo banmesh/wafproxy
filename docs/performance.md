@@ -13,7 +13,7 @@ export VHOST=app.test                       # a configured route
 export CT=application/x-www-form-urlencoded
 
 # 10 KB POST body
-head -c 10240 /dev/zero | tr '\0' 'a' | sed 's/^/data=/' > body.txt
+head -c 10235 /dev/zero | tr '\0' 'a' | sed 's/^/data=/' > body.txt
 ```
 
 - Always pass `-T "$CT"` through wafproxy. `hey` defaults to `text/html`, which CRS rule 920420 blocked with 403 in our setup.
@@ -35,7 +35,7 @@ tail -n 1 /var/log/wafproxy/events.log    # on the wafproxy host
 ## Latency (one request at a time)
 
 ```bash
-hey -n 2000 -c 1 "$DIRECT"
+hey -n 2000 -c 1 -host "$VHOST" -T "$CT" "$DIRECT"
 hey -n 2000 -c 1 -host "$VHOST" -T "$CT" "$WAF"
 ```
 
@@ -53,7 +53,7 @@ hey -n 200 -c 1 -m POST -D body.txt -host "$VHOST" -T "$CT" "$WAF"
 ```bash
 for c in 10 50 100 200; do
   echo "== direct c=$c"
-  hey -z 30s -c $c "$DIRECT" | grep -E -A10 'Requests/sec|Status code'
+  hey -z 30s -c $c -host "$VHOST" -T "$CT" "$DIRECT" | grep -E -A10 'Requests/sec|Status code'
   echo "== wafproxy c=$c"
   hey -z 30s -c $c -host "$VHOST" -T "$CT" "$WAF" | grep -E -A10 'Requests/sec|Status code'
 done

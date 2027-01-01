@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -83,6 +84,7 @@ func (p *bufferPool) Put(b []byte) {
 
 type app struct {
 	waf           *waf.Engine
+	checkWAF      *waf.Engine // used by Check; same as waf without check_rules
 	mode          string
 	logAllowed    bool
 	logExclusions bool
@@ -110,7 +112,7 @@ func New(c *config.Config, emit func(map[string]any), debug bool) (*Router, erro
 		emit = func(map[string]any) {}
 	}
 	rt := &Router{trusted: c.TrustedProxies, apps: map[string]*app{}, emit: emit, debug: debug}
-	fallback, err := waf.New("detect", "")
+	fallback, err := waf.New("detect", nil, "")
 	if err != nil {
 		return nil, fmt.Errorf("fallback waf: %w", err)
 	}
@@ -118,19 +120,29 @@ func New(c *config.Config, emit func(map[string]any), debug bool) (*Router, erro
 	for _, a := range c.Apps {
 		host := strings.ToLower(a.Host)
 		u, err := url.Parse(a.Backend)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		if !a.ForwardAuth && (err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https")) {
 			return nil, fmt.Errorf("%s: bad backend %q", host, a.Backend)
 		}
 		if host == "" || rt.apps[host] != nil {
 			return nil, fmt.Errorf("empty or duplicate host %q", host)
 		}
-		engine, err := waf.New(a.Mode, a.Rules)
+		engine, err := waf.New(a.Mode, a.Plugins, a.Rules)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", host, err)
 		}
+		checkEngine := engine
+		if a.CheckRules != "" {
+			if checkEngine, err = waf.New(a.Mode, a.Plugins, a.Rules, a.CheckRules); err != nil {
+				return nil, fmt.Errorf("%s: check_rules: %w", host, err)
+			}
+		}
+		var backend http.Handler // stays nil for forward_auth apps
+		if !a.ForwardAuth {
+			backend = newProxy(u)
+		}
 		rt.apps[host] = &app{
-			waf: engine, mode: a.Mode, logAllowed: a.LogAllowed,
-			logExclusions: a.LogExclusions, proxy: newProxy(u),
+			waf: engine, checkWAF: checkEngine, mode: a.Mode, logAllowed: a.LogAllowed,
+			logExclusions: a.LogExclusions, proxy: backend,
 		}
 	}
 	return rt, nil
@@ -165,6 +177,21 @@ func newProxy(backend *url.URL) http.Handler {
 	}
 }
 
+func isTrusted(s string, trusted []netip.Prefix) bool {
+	a, err := netip.ParseAddr(s)
+	return err == nil && slices.ContainsFunc(trusted, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
+}
+
+// NeedsCheck reports whether any app is reachable only through Check.
+func (rt *Router) NeedsCheck() bool {
+	for _, a := range rt.apps {
+		if a.proxy == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // clientOf trusts forwarding headers only when the peer is a trusted proxy.
 func clientOf(r *http.Request, trusted []netip.Prefix) client {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -175,11 +202,7 @@ func clientOf(r *http.Request, trusted []netip.Prefix) client {
 	if r.TLS != nil {
 		c.proto = "https"
 	}
-	isTrusted := func(s string) bool {
-		a, err := netip.ParseAddr(s)
-		return err == nil && slices.ContainsFunc(trusted, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
-	}
-	if !isTrusted(host) {
+	if !isTrusted(host, trusted) {
 		return c
 	}
 	if r.Header.Get("X-Forwarded-Proto") == "https" {
@@ -194,7 +217,7 @@ func clientOf(r *http.Request, trusted []netip.Prefix) client {
 			break
 		}
 		c.ip = a.String()
-		if !isTrusted(c.ip) {
+		if !isTrusted(c.ip, trusted) {
 			break
 		}
 	}
@@ -220,6 +243,10 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	return s.ResponseWriter.Write(b)
 }
 
+// Unwrap lets http.ResponseController (used by ReverseProxy for flush/hijack
+// and deadline calls) reach the underlying ResponseWriter.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 func newRequestID() string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -228,7 +255,44 @@ func newRequestID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// ServeHTTP inspects a request and proxies it to the app's backend.
+func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) { rt.serve(w, r, false) }
+
+// Check answers Traefik's forwardAuth: it rebuilds the original request from
+// the X-Forwarded-* headers, inspects it and replies 200 or the block status.
+// Nothing is proxied, so events for passed requests have status 0.
+// Only peers in trusted_proxies may call it, otherwise anyone who can reach the
+// listener could forge the logged client IP.
+func (rt *Router) Check(w http.ResponseWriter, r *http.Request) {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		peer = r.RemoteAddr
+	}
+	if !isTrusted(peer, rt.trusted) {
+		log.Printf("check: untrusted peer %q", peer)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	method := r.Header.Get("X-Forwarded-Method")
+	host := r.Header.Get("X-Forwarded-Host")
+	u, err := url.ParseRequestURI(r.Header.Get("X-Forwarded-Uri"))
+	if method == "" || host == "" || err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	req := r.Clone(r.Context())
+	req.Method, req.Host, req.URL = method, host, u
+	req.RequestURI = u.RequestURI()
+	req.Header.Del("X-Forwarded-Method")
+	req.Header.Del("X-Forwarded-Uri")
+	body := req.Body // serve may wrap req.Body; drain the original
+	rt.serve(w, req, true)
+	// Coraza reads only the first part of a body. Drain the rest so Traefik can
+	// finish sending it instead of hitting a closed connection.
+	_, _ = io.Copy(io.Discard, body)
+}
+
+func (rt *Router) serve(w http.ResponseWriter, r *http.Request, checkOnly bool) {
 	host := strings.ToLower(r.Host)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -236,7 +300,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Accept a client-supplied ID (capped) so a caller can correlate; else generate.
 	reqID := r.Header.Get("X-Request-ID")
-	if reqID == "" || len(reqID) > 128 {
+	if reqID == "" || len(reqID) > 128 || !validRequestID(reqID) {
 		reqID = newRequestID()
 	}
 	w.Header().Set("X-Request-ID", reqID)
@@ -245,8 +309,12 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	c := clientOf(r, rt.trusted)
 
+	// An exact entry wins over "*". forward_auth apps have nothing to proxy to.
 	a := rt.apps[host]
 	if a == nil {
+		a = rt.apps["*"]
+	}
+	if a == nil || (!checkOnly && a.proxy == nil) {
 		result := rt.fallback.Inspect(r, c.ip)
 		info := waf.EventInfo{
 			IP: c.ip, Host: host, Method: r.Method, Mode: "detect",
@@ -264,10 +332,14 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := a.waf.Inspect(r, c.ip)
+	engine := a.waf
+	if checkOnly {
+		engine = a.checkWAF
+	}
+	result := engine.Inspect(r, c.ip)
 	var excludedRuleIDs []string
 	if a.logExclusions {
-		excludedRuleIDs = a.waf.ExcludedRuleIDs()
+		excludedRuleIDs = engine.ExcludedRuleIDs()
 	}
 	info := waf.EventInfo{
 		IP: c.ip, Host: host, Method: r.Method, Mode: a.mode,
@@ -300,12 +372,15 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Passed (clean or detect-only match). Wrap w to capture the backend's
 	// status so the event reflects the actual response code.
 	sr := &statusRecorder{ResponseWriter: w}
-	r = r.WithContext(context.WithValue(r.Context(), clientKey{}, c))
-	a.proxy.ServeHTTP(sr, r)
+	if checkOnly {
+		w.WriteHeader(http.StatusOK)
+	} else {
+		a.proxy.ServeHTTP(sr, r.WithContext(context.WithValue(r.Context(), clientKey{}, c)))
+	}
 
 	if result.ShouldEmit() || (a.logAllowed && result.Allowed) || len(excludedRuleIDs) > 0 || rt.debug {
 		info.Status = sr.status
-		if info.Status == 0 {
+		if info.Status == 0 && !checkOnly {
 			info.Status = http.StatusOK
 		}
 		if rt.debug {
@@ -314,4 +389,14 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rt.emit(result.Event(info))
 		}
 	}
+}
+
+func validRequestID(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x21 || c > 0x7e { // printable ASCII, no spaces or controls
+			return false
+		}
+	}
+	return true
 }

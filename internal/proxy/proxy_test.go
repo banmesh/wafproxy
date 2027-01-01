@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"wafproxy/internal/config"
 )
@@ -195,5 +197,92 @@ func TestLogConfiguredExclusions(t *testing.T) {
 				t.Fatalf("events = %#v, want pass event with configured exclusions but no matched rule IDs", events)
 			}
 		})
+	}
+}
+
+func TestProxyStreams(t *testing.T) {
+	// Backend writes a chunk, flushes, then waits for a signal to write more.
+	ready := make(chan struct{})
+	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f := w.(http.Flusher)
+		_, _ = io.WriteString(w, "first\n")
+		f.Flush()
+		close(ready)
+		<-r.Context().Done() // hold open until client disconnects
+	}))
+	t.Cleanup(back.Close)
+
+	p := filepath.Join(t.TempDir(), "config.json")
+	cfg := fmt.Sprintf(`{"apps":[{"host":"app.test","backend":%q,"mode":"detect"}]}`, back.URL)
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := New(c, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	front := httptest.NewServer(rt)
+	t.Cleanup(front.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", front.URL+"/", nil)
+	req.Host = "app.test"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	// Read the first chunk before the backend would otherwise finish.
+	buf := make([]byte, 6)
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.ReadFull(resp.Body, buf)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("read first chunk: %v", err)
+		}
+		if string(buf) != "first\n" {
+			t.Fatalf("got %q", buf)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("response was not flushed; statusRecorder is breaking streaming")
+	}
+}
+
+func TestPluginLoad(t *testing.T) {
+	dir := t.TempDir()
+	pdir := filepath.Join(dir, "plugins", "demo")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "demo-before.conf"),
+		[]byte(`SecRule REQUEST_URI "@contains /plugin-test" "id:9999,phase:1,deny,status:403"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "config.json")
+	body := `{"apps":[{"host":"app.test","backend":"http://app:3000","mode":"block","plugins":["plugins/demo/*.conf"]}]}`
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := New(c, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := do(rt, "GET", "/plugin-test", "", "10.0.0.2", "").Code; got != http.StatusForbidden {
+		t.Fatalf("plugin rule did not fire: %d", got)
 	}
 }

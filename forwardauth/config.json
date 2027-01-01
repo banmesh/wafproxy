@@ -1,0 +1,1 @@
+{"trusted_proxies":["127.0.0.0/8"],"apps":[{"host":"*","forward_auth":true,"mode":"block"}]}

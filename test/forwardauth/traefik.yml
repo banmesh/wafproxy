@@ -1,0 +1,13 @@
+http:
+  routers:
+    app: {rule: "Host(`app.test`)", service: app, middlewares: [waf]}
+  services:
+    app: {loadBalancer: {servers: [{url: "http://127.0.0.1:9001"}]}}
+  middlewares:
+    waf:
+      forwardAuth:
+        address: http://127.0.0.1:8082
+        trustForwardHeader: false
+        forwardBody: true
+        maxBodySize: 1048576
+        authResponseHeaders: [X-Request-ID]

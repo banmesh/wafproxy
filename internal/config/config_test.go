@@ -29,6 +29,24 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadAbsoluteRulePath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	data := `{"apps":[{"host":"app.test","backend":"http://app:3000","mode":"detect","rules":"/etc/waf/extra.conf","check_rules":"/etc/waf/check.conf"}]}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Apps[0].Rules; got != "/etc/waf/extra.conf" {
+		t.Fatalf("rules = %q", got)
+	}
+	if got := c.Apps[0].CheckRules; got != "/etc/waf/check.conf" {
+		t.Fatalf("check_rules = %q", got)
+	}
+}
+
 func TestLoadRejectsUnknownFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	data := `{"apps":[{"host":"app.test","backend":"http://app:3000","mode":"detect","unexpected":true}]}`

@@ -1,14 +1,17 @@
-# WAFProxy 
-Reverse proxy with Coraza and the OWASP Core Rule Set Test.
+# WAFProxy integration test
+Integration test stack for WAFProxy with Coraza and the OWASP Core Rule Set.
 
 ## Running the Test
 ```bash
+mkdir -p test/logs
 sudo chown 65532:65532 test/logs          # wafproxy writes as 65532
-cd test && docker compose up -d
-docker compose logs -f crowdsec
+cd test
+docker compose up -d
+docker compose logs --tail 100 crowdsec
 ```
+Run the setup from the repository root. The remaining commands below assume the current directory is `test/`.
 
-# Verify end-to-end
+## Verify end-to-end
 1. Clean request passes through to the backend
 ```bash
 curl -i -H "Host: app.test" http://localhost:18080/
@@ -24,7 +27,7 @@ curl -i -H "Host: app.test" --data-urlencode "q=<script>alert(1)</script>" -G ht
 
 3. The event actually landed in the log
 ```bash
-tail -n1 test/logs/events.log
+tail -n1 logs/events.log
 # {"event":"waf","ts":"...","ip":"172.x.0.1","host":"app.test","method":"GET",
 #  "uri":"/?q=","mode":"block","action":"block","blocked":true,"status":403,
 #  "rule_ids":",941100,","duration_ms":2,"bytes_in":0,"request_id":"..."}
@@ -32,28 +35,23 @@ tail -n1 test/logs/events.log
 
 4. CrowdSec parsed it
 ```bash
-docker compose exec crowdsec cscli explain --file /var/log/wafproxy/events.log --type json -v
-# should show evt.Meta.log_type = wafproxy, evt.Meta.source_ip = 172.x.0.1
+docker compose exec crowdsec cscli explain --file /var/log/wafproxy/events.log --type wafproxy -v
+# should show evt.Meta.log_type = http_access-log and evt.Meta.source_ip = 172.x.0.1
 ```
 
-5. Alert fires (one blocked event → one alert)
+5. Alert and decision fire after the three-event capacity is reached
+
+Send three blocked requests close together to ensure the scenario reaches capacity:
 
 ```bash
-docker compose exec crowdsec cscli alerts list
-```
-
-6. Decision fires after capacity is reached
-
-Send two more blocked requests (capacity is 2):
-
-```bash
-for i in 1 2; do
+for i in 1 2 3; do
   curl -s -o /dev/null -H "Host: app.test" --data-urlencode "q=<script>alert(1)</script>" -G http://localhost:18080/
 done
+docker compose exec crowdsec cscli alerts list
 docker compose exec crowdsec cscli decisions list
 # LOCAL  local/wafproxy-blocked  172.x.0.1  ban  4m59s
 ```
-if alerts list is populated but decisions list is empty, you're below capacity — send more or lower capacity to 1.
+The scenario in `test/crowdsec/scenarios/wafproxy-blocked.yaml` has capacity 3, a 30-second leak speed, and a 5-minute decision duration.
 
 ## juice-shop
 
@@ -68,19 +66,19 @@ Direct access on port `3000` bypasses the WAF; port `18080` exercises the proxy 
 
 ## Notes
  - No bouncer in the stack — for testing, cscli decisions list is the verification. Actually enforcing decisions needs a bouncer (nginx/traefik/firewall); the firewall bouncer needs NET_ADMIN + iptables, which is messy in compose. Add a bouncer once detection is confirmed.
- - UID alignment: crowdsec runs as the UID/GID you set (default 1000). Since wafproxy writes events.log as 65532 with mode 0640, either set crowdsec's UID/GID to 65532 (as above) or make the file world-readable. Getting this wrong shows up as crowdsec silently ignoring the file — check docker compose logs crowdsec for permission errors.
+ - GID alignment: the test Compose file defaults CrowdSec's `GID` to 1000, while wafproxy creates `events.log` as `65532:65532` with mode `0640`. Set `GID=65532` in `test/.env` or grant the CrowdSec container read access another way; check `docker compose logs crowdsec` for permission errors.
  - Detect mode won't fire: switch config.json to "mode": "detect" and you'll see blocked:false events — the leaky scenario won't match. That's expected; it's a separate scenario if you want detect-mode alerting.
- - Multiple apps: the parser hardcodes wafproxy as log_type. If you later add apps with different modes, key scenarios on evt.Meta.waf_action (populated from action) instead of blocked.
- - COLLECTIONS: "": the stock image ships crowdsecurity/linux by default; we're only adding a custom parser and scenario, so no extra collections are needed.
+ - Action-specific scenarios: the test parser maps `blocked` but not `action`. To build scenarios for detect-mode matches or other actions, add a mapping for the event's `action` field and filter on it.
+ - Collections: the test Compose file installs `crowdsecurity/base-http-scenarios` and `crowdsecurity/http-cve`; the local WAF parser and scenario are mounted separately.
 
 ## CrowdSec SSH Administration  ([crowdsec-ssh](https://github.com/banmesh/crowdsec-ssh))
 - A small Debian 13 (Trixie) SSH administration container for managing Docker and an existing CrowdSec container remotely.
-- Use only for testing purposes only. Do not use this in public environments.
+- Testing only; do not expose this in public environments.
 
 ## Testing WAFProxy with Kali Linux
 
-Kali Linux Tools Documentation [https://github.com/aw-junaid/Kali-Linux](https://github.com/aw-junaid/Kali-Linux)
-Coraza Documentation [coraza docs](https://coraza.io/docs).
+Kali Linux tools documentation: [Kali-Linux](https://github.com/aw-junaid/Kali-Linux).
+Coraza documentation: [Coraza docs](https://coraza.io/docs).
 
 
-Please note use this for testing purposes only. Do not use this for any malicious or unauthorized activities.
+Use this material only for authorized testing; do not use it for malicious or unauthorized activity.

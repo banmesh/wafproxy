@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	coreruleset "github.com/corazawaf/coraza-coreruleset/v4"
 	wasilibs "github.com/corazawaf/coraza-wasilibs"
@@ -51,34 +53,107 @@ type Result struct {
 	Duration time.Duration // time spent in Inspect
 }
 
-func New(mode, rules string) (*Engine, error) {
+// New builds an engine from the CRS plus the given directive files, loaded in
+// order. Empty paths are skipped.
+func New(mode string, pluginPatterns []string, ruleFiles ...string) (*Engine, error) {
 	engine, ok := map[string]string{"detect": "DetectionOnly", "block": "On"}[mode]
 	if !ok {
 		return nil, fmt.Errorf("mode must be detect or block")
 	}
-	conf := coraza.NewWAFConfig().WithRootFS(coreruleset.FS).WithDirectives(`
+	pconfig, pbefore, pafter, err := expandPlugins(pluginPatterns)
+	if err != nil {
+		return nil, err
+	}
+
+	conf := coraza.NewWAFConfig().WithRootFS(coreruleset.FS)
+	var all strings.Builder
+	add := func(path string) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		conf = conf.WithDirectives(string(data))
+		all.Write(data)
+		all.WriteByte('\n')
+		return nil
+	}
+
+	// Stage 0: Coraza defaults + CRS setup. Plugins must come after this so
+	// they can override crs-setup defaults (tx.allowed_methods, etc.).
+	conf = conf.WithDirectives(`
 Include @coraza.conf-recommended
 Include @crs-setup.conf.example
+`)
+	// Stage 1: plugin -config and -before. Must precede @owasp_crs so their
+	// ctl/setvar actions take effect before CRS rules evaluate.
+	for _, p := range pconfig {
+		if err := add(p); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range pbefore {
+		if err := add(p); err != nil {
+			return nil, err
+		}
+	}
+	// Stage 2: CRS rules.
+	conf = conf.WithDirectives(`
 Include @owasp_crs/*.conf
 SecRequestBodyLimitAction ProcessPartial
 SecResponseBodyAccess Off
 SecAuditEngine Off
 `)
-	var excludedRuleIDs []string
-	if rules != "" {
-		extra, err := os.ReadFile(rules)
-		if err != nil {
+	// Stage 3: plugin -after. Load-time SecRuleRemoveById of CRS rules.
+	for _, p := range pafter {
+		if err := add(p); err != nil {
 			return nil, err
 		}
-		excludedRuleIDs = removedRuleIDs(string(extra))
-		conf = conf.WithDirectives(string(extra))
 	}
+	// Stage 4: user rules (existing behaviour).
+	for _, path := range ruleFiles {
+		if path == "" {
+			continue
+		}
+		if err := add(path); err != nil {
+			return nil, err
+		}
+	}
+
+	excludedRuleIDs := removedRuleIDs(all.String())
 	conf = conf.WithDirectives("SecRuleEngine " + engine)
 	w, err := coraza.NewWAF(conf)
 	if err != nil {
 		return nil, err
 	}
 	return &Engine{waf: w, excludedRuleIDs: excludedRuleIDs}, nil
+}
+
+func expandPlugins(patterns []string) (config, before, after []string, err error) {
+	seen := map[string]bool{}
+	for _, pat := range patterns {
+		matches, gerr := filepath.Glob(pat)
+		if gerr != nil {
+			return nil, nil, nil, fmt.Errorf("plugin pattern %q: %w", pat, gerr)
+		}
+		if len(matches) == 0 {
+			return nil, nil, nil, fmt.Errorf("plugin pattern %q: no files match", pat)
+		}
+		for _, f := range matches {
+			if seen[f] {
+				continue
+			}
+			seen[f] = true
+			switch {
+			case strings.HasSuffix(f, "-config.conf"):
+				config = append(config, f)
+			case strings.HasSuffix(f, "-after.conf"):
+				after = append(after, f)
+			default: // "-before.conf" or unclassified
+				before = append(before, f)
+			}
+		}
+	}
+	return
 }
 
 // ExcludedRuleIDs returns the IDs configured with SecRuleRemoveById.
@@ -341,12 +416,14 @@ func (r Result) DebugEvent(in EventInfo) map[string]any {
 	return ev
 }
 
-func truncate(s string, n int) string {
+/*func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
 	return s[:n] + "…"
-}
+}*/
+
+func truncate(s string, n int) string { return truncateBytes(s, n) }
 
 // Redact keeps query parameter names and drops their values.
 // Rendered as ?name=&other= so a log consumer can't mistake it for
@@ -365,5 +442,16 @@ func Redact(u *url.URL) string {
 		}
 		s += "?" + strings.Join(pairs, "&")
 	}
-	return s[:min(len(s), 512)]
+	return truncateBytes(s, 512)
+}
+
+func truncateBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	// Back up to the start of the rune that would be split.
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }

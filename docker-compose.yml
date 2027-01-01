@@ -4,6 +4,7 @@ services:
     restart: unless-stopped
     environment:
       EVENT_LOG: /var/log/wafproxy/events.log
+      WAFPROXY_CHECK_ADDR: ":8082"
       # Rotation (defaults shown):
       # EVENT_LOG_MAX_BYTES: "104857600"   # 100 MiB; 0 = no rotation
       # EVENT_LOG_MAX_FILES: "5"           # keep .1..N; 0 = truncate active
@@ -14,13 +15,20 @@ services:
       # WAFPROXY_IDLE_CONN_TIMEOUT: "90s"
       # WAFPROXY_RESPONSE_HEADER_TIMEOUT: "30s"
       # WAFPROXY_DEBUG: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     volumes:
       - ./config:/etc/wafproxy:ro
+      - ./plugins:/plugins:ro         # chmod 0644 ./plugins/nextcloud-rule-exclusions/*.conf
       - ./logs:/var/log/wafproxy      # sudo chown 65532:65532 logs
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 256m                   # raise when adding apps
+    mem_limit: 256m  # 512m with plugins raise when adding apps
     networks: [proxy, app]
 
 networks:

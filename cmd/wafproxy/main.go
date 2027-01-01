@@ -96,13 +96,23 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	tfw := ""
+	if fwa := os.Getenv("WAFPROXY_CHECK_ADDR"); fwa != "" {
+		tfw = fwa
+	}
 	var current atomic.Pointer[proxy.Router]
 	current.Store(first)
-	emit(map[string]any{
+	startup := map[string]any{
 		"event": "startup",
 		"ts":    time.Now().UTC().Format(time.RFC3339),
-		"debug": debug,
-	})
+		//"debug": debug,
+	}
+	if tfw != "" {
+		startup["check_port"] = tfw
+	}
+	startup["debug"] = debug
+	emit(startup)
 
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -149,6 +159,28 @@ func main() {
 		IdleTimeout:       90 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
+	// Optional Traefik forwardAuth listener, e.g. WAFPROXY_CHECK_ADDR=:8082.
+	var check *http.Server
+	if os.Getenv("WAFPROXY_CHECK_ADDR") == "" && first.NeedsCheck() {
+		log.Print("warning: config has forward_auth apps but WAFPROXY_CHECK_ADDR is unset")
+	}
+	if addr := os.Getenv("WAFPROXY_CHECK_ADDR"); addr != "" {
+		check = &http.Server{
+			Addr:              addr,
+			Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { current.Load().Check(w, r) }),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second, // matches Traefik's forwardAuth timeout
+			IdleTimeout:       90 * time.Second,
+			// Traefik adds its X-Forwarded-* headers to the client's.
+			MaxHeaderBytes: 80 << 10,
+		}
+		go func() {
+			log.Printf("check listening on %s", addr)
+			if err := check.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				log.Fatal(err)
+			}
+		}()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -157,6 +189,9 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(c)
 		_ = health.Shutdown(c)
+		if check != nil {
+			_ = check.Shutdown(c)
+		}
 	}()
 	log.Printf("listening on %s", srv.Addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
