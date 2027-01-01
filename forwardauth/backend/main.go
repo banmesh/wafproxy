@@ -62,9 +62,10 @@ func handler(text string, debug bool) http.HandlerFunc {
 
 		var head bytes.Buffer
 		n, err := io.CopyN(&head, r.Body, bodyShown)
-		if err == io.EOF {
+		switch err {
+		case io.EOF:
 			err = nil
-		} else if err == nil {
+		case nil:
 			var rest int64
 			rest, err = io.Copy(io.Discard, r.Body)
 			n += rest
